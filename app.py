@@ -37,12 +37,13 @@ API = "https://api.steampowered.com"
 NEW_WINDOW_DAYS = 30
 
 # Values Steam returns in the `exclude_reason` field. 0 means the game is
-# shareable and playable by you right now.
+# shareable and playable by you right now. 3 means it is a free game (there is
+# nothing to share; anyone can add it themselves).
 EXCLUDE_REASONS = {
     0: "",
     1: "excluded by owner",
     2: "not eligible for sharing",
-    3: "region or DRM restricted",
+    3: "free game",
 }
 
 TOKEN_HELP_URL = "store.steampowered.com/pointssummary/ajaxgetasyncconfig"
@@ -214,6 +215,7 @@ def fetch_library(token, include_free, include_non_games):
             "owner_steamids": owners,
             "playable": reason == 0,
             "exclude_reason": EXCLUDE_REASONS.get(reason, f"unknown ({reason})"),
+            "is_free": reason == 3,
             "playtime_minutes": a.get("rt_playtime", 0),
             "acquired": day(a.get("rt_time_acquired")),
             "last_played": day(a.get("rt_last_played")),

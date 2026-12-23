@@ -8,9 +8,19 @@ const REASON_EXPLANATIONS = {
     "游戏拥有者已关闭这款游戏的共享，因此当前成员无法通过家庭库游玩；这不代表游戏已从拥有者的库存中移除。",
   "not eligible for sharing":
     "这款游戏不支持 Steam 家庭共享，可能涉及发行商限制、第三方账号或其他共享条件。",
-  "region or DRM restricted":
-    "受地区或 DRM 限制，当前成员无法通过家庭共享游玩。",
+  "free game":
+    "这是免费游戏，任何人都可以直接在 Steam 上领取并游玩，无需通过家庭共享；因此它不会出现在可共享列表中。",
 };
+
+const REASON_LABELS = {
+  "excluded by owner": "拥有者已关闭共享",
+  "not eligible for sharing": "不支持家庭共享",
+  "free game": "免费游戏",
+};
+
+function reasonLabel(reason) {
+  return REASON_LABELS[reason] || reason || "当前不可玩";
+}
 
 // 所有数据、筛选、展开、弹窗状态集中在这里；渲染统一走 render()。
 const state = {
@@ -24,6 +34,7 @@ const state = {
   selectedOwners: new Set(),
   playableOnly: true,
   newOnly: false,
+  excludeFreeGames: true,
   sortBy: "recent",
   view: "grid",
   newExpanded: false,
@@ -43,17 +54,45 @@ const elements = {};
 let toastTimer = null;
 let resizeTimer = null;
 
+const TITLE_STORAGE_KEY = "dashboard-title";
+const DEFAULT_TITLE = "家庭游戏库";
+
+function applyTitle() {
+  document.title = elements["title-input"].value.trim() || DEFAULT_TITLE;
+}
+
+function loadTitle() {
+  try {
+    const saved = window.localStorage.getItem(TITLE_STORAGE_KEY);
+    if (saved && saved.trim()) elements["title-input"].value = saved.trim();
+  } catch (e) {
+    // localStorage 不可用时忽略
+  }
+  applyTitle();
+}
+
+function saveTitle() {
+  const title = elements["title-input"].value.trim() || DEFAULT_TITLE;
+  elements["title-input"].value = title;
+  try {
+    window.localStorage.setItem(TITLE_STORAGE_KEY, title);
+  } catch (e) {
+    // 忽略
+  }
+  applyTitle();
+}
+
 function cacheElements() {
   const ids = [
-    "updated-at", "total-count", "main-count-note", "new-count",
+    "title-input", "updated-at", "total-count", "shared-count", "new-count",
     "unplayable-count", "member-panel-button", "member-panel-badge",
     "stale-alert", "load-error", "new-games", "new-empty",
     "new-section-count", "toggle-new", "result-count", "toggle-library",
     "search-input", "owner-filter", "owner-filter-count", "owner-options",
-    "clear-owners", "playable-only", "new-only", "sort-select", "random-button",
-    "games", "loading", "empty-results", "reset-filters", "game-modal",
-    "modal-poster", "modal-title", "modal-owners", "modal-acquired",
-    "modal-playtime", "modal-copy", "modal-reason", "store-link",
+    "clear-owners", "playable-only", "new-only", "exclude-free-games",
+    "sort-select", "random-button", "games", "loading", "empty-results",
+    "reset-filters", "game-modal", "modal-poster", "modal-title",
+    "modal-owners", "modal-acquired", "modal-copy", "modal-reason", "store-link",
     "xiaoheihe-link", "close-modal", "reroll-button", "member-drawer-backdrop",
     "member-drawer", "close-member-drawer", "member-empty", "member-groups",
     "reason-backdrop", "reason-popover-text", "close-reason", "toast",
@@ -89,7 +128,11 @@ function normalizeGame(raw) {
   const owners = Array.isArray(source.owners)
     ? [...new Set(source.owners.map(asText).filter(Boolean))]
     : [];
-  const minutes = Number(source.playtime_minutes);
+  // 免费游戏：新数据带 is_free；旧数据曾把 exclude_reason=3 错标为 "region or DRM restricted"。
+  const rawReason = asText(source.exclude_reason);
+  const isFree = Boolean(source.is_free) ||
+    rawReason === "free game" || rawReason === "region or DRM restricted";
+  const excludeReason = isFree ? "free game" : rawReason;
   return {
     appid,
     name: asText(source.name) || (appid ? `Steam App ${appid}` : "未命名游戏"),
@@ -97,9 +140,9 @@ function normalizeGame(raw) {
     copyCount: asCount(source.copy_count, owners),
     acquired: asDate(source.acquired),
     firstSeenAt: asDate(source.first_seen_at),
-    playtimeMinutes: Number.isFinite(minutes) && minutes > 0 ? minutes : 0,
     playable: source.playable === undefined ? true : Boolean(source.playable),
-    excludeReason: asText(source.exclude_reason),
+    excludeReason,
+    isFree,
     isNew: Boolean(source.is_new),
   };
 }
@@ -211,10 +254,6 @@ function libraryDate(game) {
   return game.acquired || game.firstSeenAt;
 }
 
-function formatPlaytime(minutes) {
-  return `${(minutes / 60).toFixed(1)} 小时`;
-}
-
 function ownerText(game) {
   return game.owners.length ? game.owners.join("、") : "未知";
 }
@@ -276,10 +315,6 @@ function sortGames(games, sortBy) {
   return [...games].sort((a, b) => {
     if (sortBy === "name") {
       return a.name.localeCompare(b.name, "zh-CN", { numeric: true, sensitivity: "base" });
-    }
-    if (sortBy === "playtime") {
-      return b.playtimeMinutes - a.playtimeMinutes ||
-        a.name.localeCompare(b.name, "zh-CN", { numeric: true });
     }
     return libraryDate(b).localeCompare(libraryDate(a)) ||
       a.name.localeCompare(b.name, "zh-CN", { numeric: true });
@@ -348,30 +383,44 @@ function appendNewBadge(container) {
   container.appendChild(badge);
 }
 
-function providerStatusLines(game) {
+// 主看板卡片：直接展示提供者名字（id），closed 表示该成员已关闭共享。
+function ownerLines(game) {
   if (!game.owners.length) return [{ text: "未知提供者", closed: false }];
-  // 只有 Steam 明确返回 excluded by owner，且该拥有者出现在成员不可用列表中，才标注“已关闭共享”。
-  // 地区、DRM、发行商限制等原因不能错误归因给拥有者。
   const ownerExcluded = game.excludeReason === "excluded by owner";
   const unavailable = new Set(game.unavailableMembers || []);
-  return game.owners.map(owner => {
-    const closed = ownerExcluded && unavailable.has(owner);
-    return {
-      text: closed ? `${owner}已关闭这款游戏的共享` : `项目由${owner}提供`,
-      closed,
-    };
-  });
+  return game.owners.map(owner => ({
+    text: owner,
+    closed: ownerExcluded && unavailable.has(owner),
+  }));
 }
 
-function createProviderSummary(game) {
+function createOwnerSummary(game) {
   const fragment = document.createDocumentFragment();
-  const lines = providerStatusLines(game);
-  lines.forEach(line => {
+  ownerLines(game).forEach(line => {
     const item = document.createElement("span");
     item.className = line.closed ? "provider-line closed" : "provider-line";
     item.textContent = line.text;
     fragment.appendChild(item);
   });
+  return fragment;
+}
+
+// 搜索 / 详情：项目由以下用户提供：A B
+function providerSummaryText(game) {
+  if (!game.owners.length) return "未知提供者";
+  const ownerExcluded = game.excludeReason === "excluded by owner";
+  const unavailable = new Set(game.unavailableMembers || []);
+  const closedOwners = game.owners.filter(owner => ownerExcluded && unavailable.has(owner));
+  const base = `项目由以下用户提供：${game.owners.join(" ")}`;
+  return closedOwners.length ? `${base}（${closedOwners.join(" ")} 已关闭共享）` : base;
+}
+
+function createProviderSummary(game) {
+  const fragment = document.createDocumentFragment();
+  const item = document.createElement("span");
+  item.className = "provider-line";
+  item.textContent = providerSummaryText(game);
+  fragment.appendChild(item);
   return fragment;
 }
 
@@ -389,7 +438,7 @@ function createProviderControl(game) {
   popover.setAttribute("role", "tooltip");
   const title = document.createElement("strong");
   title.textContent = `家庭库共有 ${game.copyCount} 份`;
-  popover.append(title, createProviderSummary(game));
+  popover.append(title, createOwnerSummary(game));
 
   control.addEventListener("click", event => {
     event.stopPropagation();
@@ -428,7 +477,7 @@ function createReasonElement(reason) {
   const wrapper = document.createElement("span");
   wrapper.className = "reason-text";
   const text = document.createElement("span");
-  text.textContent = reason || "当前不可玩";
+  text.textContent = reasonLabel(reason);
   wrapper.append(text, createReasonHelp(reason));
   return wrapper;
 }
@@ -466,7 +515,7 @@ function createGameCard(game, extraClass = "") {
   providerPanel.className = "provider-panel";
   const panelTitle = document.createElement("strong");
   panelTitle.textContent = `家庭库共有 ${game.copyCount} 份`;
-  providerPanel.append(panelTitle, createProviderSummary(game));
+  providerPanel.append(panelTitle, createOwnerSummary(game));
   card.appendChild(providerPanel);
 
   const info = document.createElement("div");
@@ -475,6 +524,10 @@ function createGameCard(game, extraClass = "") {
   name.className = "game-name";
   name.textContent = game.name;
   info.append(name);
+  const owners = document.createElement("div");
+  owners.className = "game-owners";
+  owners.textContent = ownerText(game);
+  info.appendChild(owners);
   if (!game.playable) {
     const reason = document.createElement("div");
     reason.className = "game-reason";
@@ -505,10 +558,9 @@ function createListRow(game) {
     `家庭库 ${game.copyCount} 份`,
     ownerText(game),
     libraryDate(game) || "入库日期未知",
-    formatPlaytime(game.playtimeMinutes),
   ];
   if (game.isNew) values.unshift("NEW");
-  if (!game.playable) values.push(game.excludeReason || "当前不可玩");
+  if (!game.playable) values.push(reasonLabel(game.excludeReason));
   values.forEach(value => {
     const item = document.createElement("span");
     item.textContent = value;
@@ -588,8 +640,7 @@ function createSearchResultCard(game) {
 
 function renderSummary() {
   elements["total-count"].textContent = state.loading ? "—" : state.total;
-  elements["main-count-note"].textContent = state.loading
-    ? "主库 — 款" : `主库 ${state.mainCount} 款`;
+  elements["shared-count"].textContent = state.loading ? "—" : state.total;
   elements["new-count"].textContent = state.loading
     ? "—" : state.games.filter(game => game.isNew).length;
   elements["unplayable-count"].textContent = state.loading ? "—" : state.unshareableCount;
@@ -712,9 +763,15 @@ function renderGames() {
 
 function renderMemberGroups() {
   const groups = state.memberUnshared;
-  elements["member-empty"].hidden = state.loading || groups.length > 0;
   const fragment = document.createDocumentFragment();
+  let visibleGroupCount = 0;
   groups.forEach(group => {
+    const games = state.excludeFreeGames
+      ? group.games.filter(game => !game.isFree)
+      : group.games;
+    if (games.length === 0) return;
+
+    visibleGroupCount += 1;
     const details = document.createElement("details");
     details.className = "member-group";
     const key = group.member;
@@ -726,7 +783,7 @@ function renderMemberGroups() {
     name.textContent = group.member;
     const count = document.createElement("span");
     count.className = "member-count";
-    count.textContent = `${group.games.length} 款`;
+    count.textContent = `${games.length} 款`;
     const meta = document.createElement("span");
     meta.className = "member-meta";
     meta.textContent = `上次成功更新：${formatLocalTime(group.updatedAt)}`;
@@ -735,7 +792,7 @@ function renderMemberGroups() {
 
     const list = document.createElement("div");
     list.className = "member-game-list";
-    group.games.forEach(game => {
+    games.forEach(game => {
       const item = document.createElement("article");
       item.className = "member-game";
       item.appendChild(createGameImage(game));
@@ -760,6 +817,16 @@ function renderMemberGroups() {
     });
     fragment.appendChild(details);
   });
+
+  if (state.loading || groups.length === 0) {
+    elements["member-empty"].textContent = "尚未收集成员不可共享数据";
+    elements["member-empty"].hidden = false;
+  } else if (visibleGroupCount === 0) {
+    elements["member-empty"].textContent = "排除免费游戏后没有不可共享记录";
+    elements["member-empty"].hidden = false;
+  } else {
+    elements["member-empty"].hidden = true;
+  }
   elements["member-groups"].replaceChildren(fragment);
 }
 
@@ -783,7 +850,6 @@ function openGameModal(game) {
   elements["modal-title"].textContent = game.name;
   elements["modal-owners"].textContent = ownerText(game);
   elements["modal-acquired"].textContent = libraryDate(game) || "未知";
-  elements["modal-playtime"].textContent = formatPlaytime(game.playtimeMinutes);
 
   const copy = elements["modal-copy"];
   const copyTitle = document.createElement("strong");
@@ -861,11 +927,11 @@ function getVisibleGamePool() {
   return isSearchActive() ? getSearchResults() : getFilteredGames();
 }
 
-// 有自定义筛选或搜索时从当前结果抽取；默认状态下只抽取可玩且未游玩的游戏。
+// 有自定义筛选或搜索时从当前结果抽取；默认状态下只抽取可玩的游戏。
 function getRandomCandidates() {
   return hasCustomFilters()
     ? getVisibleGamePool()
-    : state.games.filter(game => game.playable && game.playtimeMinutes === 0);
+    : state.games.filter(game => game.playable);
 }
 
 function pickRandomGame() {
@@ -912,6 +978,8 @@ function resetFilters() {
 }
 
 function bindEvents() {
+  elements["title-input"].addEventListener("change", saveTitle);
+  elements["title-input"].addEventListener("input", applyTitle);
   elements["search-input"].addEventListener("input", event => {
     state.search = event.target.value;
     render();

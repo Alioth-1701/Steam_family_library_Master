@@ -31,13 +31,13 @@ python app.py          # 或 py app.py
 | `members` | SteamID64 → 昵称映射，用于"谁买的"展示和筛选 |
 | `include_free` / `include_non_games` | 是否包含免费游戏 / 非游戏应用 |
 
-**Token 获取**：浏览器登录 Steam → 访问 <https://store.steampowered.com/pointssummary/ajaxgetasyncconfig> → 复制返回 JSON 中 `data.webapi_token` 的值。也可在页面右上角「Token 设置」直接粘贴保存（自动写回 config.json 并重新抓取）。
+**Token 获取**：Steam 已移除 `https://store.steampowered.com/pointssummary/ajaxgetasyncconfig` 的稳定 token 返回（登录后也可能只返回普通 HTML）。现在运行 `token_helper.py` 默认会启动项目独立的 `steam_profile/` 浏览器，访问家庭管理页并从 `store.steampowered.com` 的 `steamLoginSecure` Cookie 中取第一个 `||` 之后的 access token。旧入口仅作为可选回退：`py token_helper.py --legacy-ajax`。也可在页面右上角「Token 设置」手动粘贴（自动写回 config.json 并重新抓取）。
 
 本地数据存 `library.db`（games / snapshots / meta 三表），抓取失败时保留上次快照，页面标注"数据来自 xx 时间"。
 
 ## Windows Token 自动更新工具
 
-`token_helper.py` 只在本机运行，不进入 GitHub Actions，也不开发网页 UI。它使用项目独立的 `steam_profile/` 保存 Steam 登录状态，成功获取并校验 token 后写入 `token.txt`，再尝试通过 GitHub CLI 更新 Secret。
+`token_helper.py` 只在本机运行，不进入 GitHub Actions，也不开发网页 UI。它使用项目独立的 `steam_profile/` 保存 Steam 登录状态，默认从 `steamLoginSecure` Cookie 提取 access token；通过 JWT 格式/有效期校验，并实际请求 `GetFamilyGroupForUser/v1` 与 `GetSharedLibraryApps/v1` 验证通过后，才写入 `token.txt` 并尝试通过 GitHub CLI 更新 Secret。
 
 ### 安装与首次运行
 
@@ -49,7 +49,7 @@ py -m playwright install chromium
 py token_helper.py
 ```
 
-第一次运行会打开有界面的 Chromium。手动登录 Steam（包括验证码或手机确认），回到终端按回车。以后每天运行会复用 `steam_profile/`，优先无界面获取；登录失效时会再次打开浏览器让你登录。
+第一次运行或登录失效时会打开有界面的 Chromium。终端会明确提示“当前是助手的独立浏览器，请在这里登录 Steam”；请在这个窗口内登录（包括验证码或手机确认），**不会读取你平时 Chrome 的登录状态**，登录完成后回到终端按回车。以后每天运行会复用 `steam_profile/`，优先无界面读取 Cookie；登录失效时会再次打开浏览器让你登录。
 
 如需使用自动上传，再安装并登录 GitHub CLI（凭据完全由 `gh` 自己管理，本项目不保存 GitHub PAT）：
 
@@ -77,12 +77,52 @@ gh auth login
 
 ### 成功与失败表现
 
-- 成功：token 通过三段 JWT 和 `exp` 校验，保存到 `token.txt`；日志只显示前后各 4 个字符。随后更新 Secret，并按配置触发一次云端更新。
-- Steam 未登录：打开有界面浏览器重新登录，登录后再尝试获取。
-- Steam 页面结构变化、token 已过期：给出明确中文原因，不使用该 token。
+- 成功：完全通过以下检查后才保存 `token.txt` 并上传：
+  1. 从 `steam_profile/` 独立浏览器读取 `store.steampowered.com` 的 `steamLoginSecure` Cookie，取第一个 `||` 后的 access token（兼容 Cookie 中 URL 编码的 `%7C%7C`）；
+  2. 三段 JWT 可解析、SteamID 输出已脱敏、有效期剩余不少于 10 分钟；
+  3. 实际请求 `IFamilyGroupsService/GetFamilyGroupForUser/v1` 与 `IFamilyGroupsService/GetSharedLibraryApps/v1` 均成功，且共享库返回游戏数量大于 0。
+- 日志最多显示 Token 前后各 4 位，SteamID 也脱敏输出；不打印完整 Cookie 或 Token。
+- 失败分类（均不会上传 Secret、不会修改 `update.yml`、不会删除旧数据）：
+  - 助手独立浏览器未登录；
+  - 找不到 `steamLoginSecure`；
+  - Cookie 中没有 `||` 分隔符或 token 为空；
+  - Token 格式不支持（例如 Cookie 中取出的不是 JWT）或有效期不足 10 分钟/已过期；
+  - Token 有效但家庭库接口返回 401/403；
+  - 家庭组为空或共享库为 0（会区分账号确实没有家庭组、确实没有游戏，以及接口响应结构变化）；
+  - 其他网络错误。
+- 默认 Cookie 路线失败时，最后会明确输出：`Cookie Token 路线未通过，需要评估 /um/ 接口迁移`。
 - `gh` 未安装、未登录或 GitHub 网络不可用：不反复重试，保留 `token.txt`，把 token 复制到 Windows 剪贴板，提示到仓库 **Settings → Secrets and variables → Actions** 手动更新 `STEAM_WEBAPI_TOKEN`，然后正常结束。
 - 上传失败不会主动清空或修改网站数据，也不会先删除旧 Secret。若网络中断发生在 GitHub 已接收请求之后，工具无法确认结果，以 GitHub 页面实际状态为准。
 - 某天没有运行可直接跳过；第二天运行仍会获取当时的新 token，无需补历史。
+
+### 如何确认真正恢复（手动验证步骤）
+
+在项目目录执行 `py token_helper.py`，按顺序确认看到以下输出：
+
+1. 如需要登录，浏览器打开后终端提示“当前是助手的独立浏览器，请在这里登录 Steam”，登录完成后按回车。
+2. `已从 steamLoginSecure Cookie 提取 access token：xxxx…xxxx`
+3. `Token 校验通过：xxxx…xxxx，SteamID 7656…xxxx，有效期至 ... UTC`
+4. `家庭组接口验证通过：N 名成员`
+5. `共享库接口验证通过：共 N 款应用（可玩 N 款，账号拥有 N 款）`
+6. `家庭库接口实测通过：Cookie Token 可继续用于现有 Web API`
+7. `Token 已保存到 ...token.txt`、`GitHub Secret STEAM_WEBAPI_TOKEN 更新成功`、`已请求触发 Workflow：update.yml`
+
+随后到 GitHub Actions 查看本次运行日志，确认出现：
+
+- `更新完成：主库 N 款，去重家庭库 N 款，...`（`result=updated`），或
+- `数据无变化（主库 N 款，...），跳过写入与部署。`（`result=unchanged`）。
+
+同时检查仓库 `data/public_library.json` 的 `updated_at` 是否更新，以及网页上“数据更新于”的时间是否同步变化。若日志出现 `跳过本次更新`（`result=skipped`），即使 Actions 是绿色，也说明 Token 仍不可用，不算恢复。
+
+若验证失败，终端会输出：
+
+```text
+【Cookie Token 路线验证失败】
+原因分类：...（例如：Token 有效但家庭库接口返回 401/403）
+详细原因：...
+未上传 GitHub Secret，未修改 update.yml，未删除旧数据。
+Cookie Token 路线未通过，需要评估 /um/ 接口迁移
+```
 
 ### Windows 任务计划程序：每天 22:00
 
@@ -137,7 +177,7 @@ schtasks /Create /TN "SteamTokenHelper" /SC DAILY /ST 22:00 /F /TR "\"C:\完整�
 
 1. **建仓库并推送**本项目（确认 `config.json`、`library.db` 未被提交，它们已在 `.gitignore` 中）。
 2. **设置 Secrets**：仓库 → Settings → Secrets and variables → Actions → New repository secret：
-   - `STEAM_WEBAPI_TOKEN`：主账号 Steam webapi_token（同本地获取方式，24 小时有效）
+   - `STEAM_WEBAPI_TOKEN`：主账号 Steam access token（由 `token_helper.py` 从 `steamLoginSecure` Cookie 提取并验证，约 24 小时有效）
    - `MEMBERS_JSON`（可选）：格式 `{"76561198xxxx":"家人A","76561198yyyy":"家人B"}`，注意 Secrets 里要写**单行 JSON**。不填时未映射成员显示为「成员 XXXX」（SteamID 后 4 位）。
    - `FAMILY_TOKENS_JSON`（可选）：多成员不可共享采集配置，格式 `{"家人A":"token_a","家人B":"token_b"}`，必须是单行 JSON。只要配置了该 Secret（包括 `{}`），就会自动纳入主账号 `STEAM_WEBAPI_TOKEN` 自己的不可共享结果；其他成员按这里的 Token 逐个抓取。某个成员过期、401/403 或网络失败时，只跳过该成员并保留其上次成功数据，不影响主库和其他成员。未配置该 Secret 时，`member_unshared` 保持空数组，看板显示空状态。
 3. **开启 Pages**：Settings → Pages → Source 选 **GitHub Actions**。
@@ -145,10 +185,12 @@ schtasks /Create /TN "SteamTokenHelper" /SC DAILY /ST 22:00 /F /TR "\"C:\完整�
 
 ### Token 过期后的表现（核心设计）
 
+> ⚠️ **Actions 绿色不等于数据已更新**：Token 过期或距过期不足 10 分钟时，workflow 会以绿色 `skipped` 正常结束，旧网站继续可访问，看起来像是成功但没有新数据。是否真正更新，请以 `data/public_library.json` 的 `updated_at` 和网页“数据更新于”时间为准，并检查 Actions 日志中的游戏总数与 `updated / unchanged / skipped` 结果。
+
 - **过期前 10 分钟内或已过期**：workflow 正常结束（绿色），输出中文跳过原因，**不修改数据、不部署**，旧网站继续可用。
 - **运行中返回 401/403**：同样视为失效，正常结束保留旧数据。
 - **网络错误 / 返回 0 款游戏**：workflow 标红便于排查，旧数据不覆盖。
-- **恢复**：更新了 Secrets 后手动 Run workflow 即可；断更多天也能正确识别期间新增的游戏（历史靠仓库里的 `data/public_library.json` 快照，不依赖 Actions 环境持久化）。
+- **恢复**：更新了 Secrets 后手动 Run workflow 即可；断更多天也能正确识别期间新增的游戏（历史靠仓库里的 `data/public_library.json` 快照，不依赖 Actions 环境持久化）。恢复后务必确认 Actions 日志出现 `更新完成：主库 N 款...` 或 `数据无变化...`，并核对 `updated_at` 已变化。
 
 ### 云端数据文件
 
@@ -162,7 +204,7 @@ schtasks /Create /TN "SteamTokenHelper" /SC DAILY /ST 22:00 /F /TR "\"C:\完整�
 |---|---|---|
 | `config.json` | webapi_token + members 映射 | 已被 `.gitignore` 排除 |
 | `library.db` | 本地数据库（含 SteamID） | 已被 `.gitignore` 排除 |
-| `steam_profile/` | 独立 Chromium 的 Steam 登录状态 | 已被 `.gitignore` 排除 |
+| `steam_profile/` | 独立 Chromium 的 Steam 登录状态与 Cookie | 已被 `.gitignore` 排除 |
 | `token.txt` / `token.txt.tmp` | 完整 webapi_token | 已被 `.gitignore` 排除 |
 | `local_config.json` | 本机自动化设置 | 已被 `.gitignore` 排除 |
 | GitHub Secrets | token / MEMBERS_JSON | 只存于 GitHub，不进仓库 |

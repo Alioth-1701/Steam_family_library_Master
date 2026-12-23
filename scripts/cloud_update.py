@@ -149,9 +149,9 @@ def public_game_entry(game, members):
         "owners": unique_mapped_owners(game["owner_steamids"], members),
         "copy_count": copy_count_from_owners(game["owner_steamids"]),
         "acquired": game["acquired"] or "",
-        "playtime_minutes": game["playtime_minutes"],
         "playable": game["playable"],
         "exclude_reason": game["exclude_reason"],
+        "is_free": bool(game.get("is_free", False)),
     }
 
 
