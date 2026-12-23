@@ -9,7 +9,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark">
-  <title>Steam 家庭游戏库</title>
+  <title>家庭游戏库</title>
   <link rel="stylesheet" href="styles.css">
   <script src="app.js" defer></script>
 </head>
@@ -19,8 +19,9 @@
       <div class="header-main">
         <div class="brand">
           <span class="brand-icon" aria-hidden="true">S</span>
-          <div>
-            <h1>Steam 家庭游戏库</h1>
+          <div class="brand-text">
+            <input id="title-input" class="title-input" type="text" value="家庭游戏库"
+                   autocomplete="off" spellcheck="false" maxlength="40" aria-label="看板标题">
             <p id="updated-at" class="updated-at">正在读取数据…</p>
           </div>
         </div>
@@ -33,8 +34,11 @@
       <div class="stats" aria-label="游戏库统计">
         <div class="stat-card">
           <strong id="total-count">—</strong>
-          <span>游戏总数</span>
-          <em id="main-count-note">主库 — 款</em>
+          <span>家庭库游戏总数</span>
+        </div>
+        <div class="stat-card stat-shared">
+          <strong id="shared-count">—</strong>
+          <span>家庭共享游戏总数</span>
         </div>
         <div class="stat-card stat-new">
           <strong id="new-count">—</strong>
@@ -109,7 +113,6 @@
           <select id="sort-select">
             <option value="recent">最近入库</option>
             <option value="name">名称</option>
-            <option value="playtime">我的游玩时长</option>
           </select>
         </label>
 
@@ -148,6 +151,11 @@
         </div>
         <button id="close-member-drawer" class="drawer-close" type="button" aria-label="关闭成员不可共享面板">×</button>
       </header>
+      <label class="switch-control drawer-free-filter">
+        <input id="exclude-free-games" type="checkbox" checked>
+        <span class="switch" aria-hidden="true"></span>
+        <span>排除免费游戏</span>
+      </label>
       <p id="member-empty" class="drawer-empty" hidden>尚未收集成员不可共享数据</p>
       <div id="member-groups" class="member-groups"></div>
     </aside>
@@ -163,7 +171,6 @@
         <dl class="game-details">
           <div><dt>拥有者</dt><dd id="modal-owners"></dd></div>
           <div><dt>入库日期</dt><dd id="modal-acquired"></dd></div>
-          <div><dt>我的游玩时长</dt><dd id="modal-playtime"></dd></div>
         </dl>
         <div id="modal-copy" class="modal-copy"></div>
         <p id="modal-reason" class="modal-reason" hidden></p>
